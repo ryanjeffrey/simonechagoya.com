@@ -30,7 +30,7 @@ care:
   - "For a secure connection, ensure the clasp is firmly closed."
 stock: 1
 oneOfAKind: true
-status: available
+status: sold
 tags: ["jewelry", "necklace", "gemstones", "gemstone_necklace", "gifts", "gift_for_her", "mother's_day_gifts", "gift_for_wife", "gift_for_girlfriend", "designer", "gemstone_jewelry", "simone_chagoya", "quartz_crystal"]
 order: 100
 ---
@@ -40,7 +40,7 @@ Like this quartz stone, created by the balance of heat and ice to reveal its bri
 
 A special one-of-a-kind necklace, handmade in 2026 by Chicago artist Simone Chagoya.
 
-One available.
+One created.
 
 Jewelry arrives elegantly gift wrapped in a box with ribbon and a natural cotton muslin bag.  
 Card includes jewelry intention and care.  
