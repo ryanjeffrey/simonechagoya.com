@@ -1,7 +1,7 @@
 import type { APIRoute } from 'astro';
-import { NETLIFY_BUILD_HOOK_URL, STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET } from 'astro:env/server';
+import { STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET } from 'astro:env/server';
 import Stripe from 'stripe';
-import { deleteOrder, inventoryStore, recordOrder, releasePieces, type OrderLine } from '../../lib/inventory';
+import { deleteOrder, inventoryStore, rebuild, recordOrder, releasePieces, type OrderLine } from '../../lib/inventory';
 import { sendOrderEmails } from '../../lib/orders';
 
 export const prerender = false;
@@ -79,11 +79,4 @@ async function orderLines(stripe: Stripe, sessionId: string): Promise<OrderLine[
     const meta = product && typeof product === 'object' && !('deleted' in product && product.deleted) ? product.metadata : undefined;
     return meta?.slug ? [{ slug: meta.slug, variant: meta.variant || undefined, qty: item.quantity ?? 1 }] : [];
   });
-}
-
-/** Rebuilds the static site so sold pieces show Sold. Skipped when no build hook is set. */
-async function rebuild() {
-  if (!NETLIFY_BUILD_HOOK_URL) return;
-  const res = await fetch(NETLIFY_BUILD_HOOK_URL, { method: 'POST' }).catch((err) => err as Error);
-  if (res instanceof Error || !res.ok) console.error('Netlify build hook failed', res instanceof Error ? res : res.status);
 }
