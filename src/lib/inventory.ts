@@ -7,6 +7,8 @@
  * Blobs (store `inventory`):
  *
  *   orders/<checkout session id>  what a checkout bought, written by the Stripe webhook
+ *   orders/studio_<sale id>       a piece sold off the website (Etsy, a market, Instagram),
+ *                                 written when Simone logs the sale in /studio/sales
  *   holds/<slug>                  a single piece reserved while a buyer is in Stripe Checkout
  *
  * Every recorded order counts against `stock` in the product file, so `stock`
@@ -17,7 +19,7 @@
  * files as they are, and checkout skips the guards.
  */
 import { getStore, type Store } from '@netlify/blobs';
-import { STRIPE_SECRET_KEY } from 'astro:env/server';
+import { NETLIFY_BUILD_HOOK_URL, STRIPE_SECRET_KEY } from 'astro:env/server';
 import type { Product } from './catalog';
 
 export type OrderLine = { slug: string; variant?: string; qty: number };
@@ -132,4 +134,35 @@ export async function recordOrder(s: Store, sessionId: string, lines: OrderLine[
 
 export async function deleteOrder(s: Store, sessionId: string) {
   await s.delete(`orders/${sessionId}`);
+}
+
+/* Sales off the website ----------------------------------------------- */
+
+const studioKey = (saleId: string) => `orders/studio_${saleId}`;
+
+/** Whether a sale logged in the studio counts against the website's stock. */
+export async function hasStudioSale(s: Store, saleId: string) {
+  return (await s.get(studioKey(saleId))) !== null;
+}
+
+/** Counts a sale made off the website against stock, so the piece shows Sold here too. */
+export async function recordStudioSale(s: Store, saleId: string, lines: OrderLine[]) {
+  await recordOrder(s, `studio_${saleId}`, lines, true); // recordOrder adds the orders/ prefix
+}
+
+export async function deleteStudioSale(s: Store, saleId: string) {
+  await s.delete(studioKey(saleId));
+}
+
+/* Rebuilds ------------------------------------------------------------ */
+
+/** Rebuilds the static site so stock changes show. Skipped when no build hook is set. */
+export async function rebuild() {
+  if (!NETLIFY_BUILD_HOOK_URL) return false;
+  const res = await fetch(NETLIFY_BUILD_HOOK_URL, { method: 'POST' }).catch((err) => err as Error);
+  if (res instanceof Error || !res.ok) {
+    console.error('Netlify build hook failed', res instanceof Error ? res : res.status);
+    return false;
+  }
+  return true;
 }

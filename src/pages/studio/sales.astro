@@ -4,6 +4,10 @@
  * Etsy, markets and shows, Instagram or direct, and anything else. Website
  * orders come from Stripe and commission payments from Requests, so they are
  * listed here but changed where they live.
+ *
+ * A sale of a piece from the shop also comes off the website's stock (unless
+ * Simone unticks it), so a one-of-one sold at a market shows Sold online and
+ * cannot be bought twice. The site rebuilds itself to show the change.
  */
 import { getCollection } from 'astro:content';
 import Studio from '../../layouts/Studio.astro';
@@ -22,6 +26,7 @@ import {
   type Channel,
   type Sale,
 } from '../../lib/finance';
+import { deleteStudioSale, hasStudioSale, inventoryStore, rebuild, recordStudioSale, withInventory } from '../../lib/inventory';
 import { deleteSale, getSale, newId, saveSale } from '../../lib/ledger';
 import { loadLedger, type Ledger } from '../../lib/studio-data';
 import { optional, studioRequest, text } from '../../lib/studio-page';
@@ -31,11 +36,19 @@ export const prerender = false;
 
 const MANUAL: Channel[] = ['etsy', 'in-person', 'instagram', 'commission', 'other'];
 
+const MESSAGES: Record<string, string> = {
+  'saved-site': 'Saved. The website will show the change in a few minutes.',
+  'deleted-site': 'Deleted. The piece goes back on the website in a few minutes.',
+  'saved-no-hook': 'Saved. The website shows the change after its next update.',
+  'deleted-no-hook': 'Deleted. The piece goes back on the website after its next update.',
+};
+
 const req = await studioRequest(Astro, '/studio/sales');
 if (req.response) return req.response;
 
 const kv = studioStore();
-const products = (await getCollection('products')).sort(
+// With live stock, so pieces that sold since the last rebuild are labeled sold in the picker.
+const products = (await withInventory(await getCollection('products'), { fresh: true })).sort(
   (a, b) => Object.keys(CATEGORY_META).indexOf(a.data.category) - Object.keys(CATEGORY_META).indexOf(b.data.category) || a.data.title.localeCompare(b.data.title),
 );
 
@@ -46,7 +59,13 @@ if (req.form) {
   try {
     if (req.action === 'delete') {
       const id = text(form, 'id', 80);
-      if (id.startsWith('sale_')) await deleteSale(kv, id);
+      if (!id.startsWith('sale_')) return req.back('deleted', { y });
+      await deleteSale(kv, id);
+      const inv = inventoryStore();
+      if (inv && (await hasStudioSale(inv, id))) {
+        await deleteStudioSale(inv, id);
+        return req.back((await rebuild()) ? 'deleted-site' : 'deleted-no-hook', { y });
+      }
       return req.back('deleted', { y });
     }
     if (req.action === 'save') {
@@ -84,7 +103,17 @@ if (req.form) {
         ref: 'manual',
       };
       await saveSale(kv, sale);
-      return req.back('saved', { y: y || sale.date.slice(0, 4) });
+
+      // Keep the website's stock in step: count this sale when asked, and stop counting it when unticked.
+      const inv = inventoryStore();
+      const back = { y: y || sale.date.slice(0, 4) };
+      if (!inv) return req.back('saved', back);
+      const counted = existing ? await hasStudioSale(inv, sale.id) : false;
+      const count = Boolean(product) && form.get('stock') === 'on';
+      if (count) await recordStudioSale(inv, sale.id, [{ slug: product!.id, qty: sale.items[0].qty }]);
+      else if (counted) await deleteStudioSale(inv, sale.id);
+      else return req.back('saved', back);
+      return req.back((await rebuild()) ? 'saved-site' : 'saved-no-hook', back);
     }
   } catch (err) {
     console.error(`Studio sales ${req.action} failed`, err);
@@ -121,6 +150,9 @@ const editId = Astro.url.searchParams.get('id') ?? '';
 const editing = req.signedIn && editId && kv ? await getSale(kv, editId) : null;
 const item = editing?.items[0];
 const value = (n: number | undefined) => (n ? n.toFixed(2) : '');
+// New sales come off website stock by default; an edited sale keeps whatever it had.
+const inv = inventoryStore();
+const counted = editing ? Boolean(inv && (await hasStudioSale(inv, editing.id).catch(() => false))) : true;
 
 const link = (s: Sale) =>
   s.channel === 'website'
@@ -131,7 +163,7 @@ const link = (s: Sale) =>
 const signed = (v: number) => (v < 0 ? `−${usd(-v)}` : usd(v));
 ---
 
-<Studio title="Sales" active="sales" signedIn={req.signedIn}>
+<Studio title="Sales" active="sales" signedIn={req.signedIn} messages={MESSAGES}>
   <h1 class="serif title">Sales</h1>
   {!kv && <p class="warn">The studio store is not available here, so sales cannot be added.</p>}
   {loadError && <p class="warn">{loadError}</p>}
@@ -177,6 +209,7 @@ const signed = (v: number) => (v < 0 ? `−${usd(-v)}` : usd(v));
                       {list.map((p) => (
                         <option value={p.id} data-price={p.data.price} selected={item?.slug === p.id}>
                           {p.data.title}
+                          {p.data.status === 'sold' ? ' (sold)' : ''}
                         </option>
                       ))}
                     </optgroup>
@@ -229,6 +262,10 @@ const signed = (v: number) => (v < 0 ? `−${usd(-v)}` : usd(v));
           <label for="s-note">Note</label>
           <input class="input" id="s-note" name="note" value={editing?.note ?? ''} maxlength="500" />
         </div>
+        <label class="check span" data-stock hidden={!item?.slug}>
+          <input type="checkbox" name="stock" checked={counted} /> Take it off the website's stock
+          <span class="hint">One-of-a-kind pieces show Sold</span>
+        </label>
         <label class="check span">
           <input type="checkbox" name="dateEstimated" checked={editing?.dateEstimated} /> The date is a guess
         </label>
@@ -297,7 +334,10 @@ const signed = (v: number) => (v < 0 ? `−${usd(-v)}` : usd(v));
   // Picking a piece fills in its price, unless a price is already typed.
   const piece = document.querySelector<HTMLSelectElement>('[data-piece]');
   const amount = document.querySelector<HTMLInputElement>('[data-amount]');
+  const stock = document.querySelector<HTMLElement>('[data-stock]');
   piece?.addEventListener('change', () => {
+    // Only a piece from the shop has website stock to take off.
+    if (stock) stock.hidden = !piece.value;
     const price = piece.selectedOptions[0]?.dataset.price;
     if (amount && price && !amount.value) amount.value = Number(price).toFixed(2);
   });
@@ -310,6 +350,10 @@ const signed = (v: number) => (v < 0 ? `−${usd(-v)}` : usd(v));
 
   .delete {
     margin-top: 1rem;
+  }
+
+  .check[hidden] {
+    display: none;
   }
 
   .summary {
